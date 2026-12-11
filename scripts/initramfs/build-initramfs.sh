@@ -345,6 +345,13 @@ echo "=== AutoDeploy Boot Client (initramfs) ==="
 # "no usable target disk found". vmd must precede nvme so the controller is
 # up before nvme probes.
 #
+# VMware (ESXi / Workstation) guests need their own paravirtual drivers:
+# vmxnet3 for the default VMXNET3 adapter and vmw_pvscsi / mptsas / mptspi
+# for the PVSCSI, LSI Logic SAS and LSI Logic Parallel disk controllers.
+# Without them an ESXi VM chainloads iPXE fine (the firmware drives the
+# NIC) but Linux sees no netdev ("network is unreachable") and no disk
+# (/sys/block holds only loop* and sr0).
+#
 # It also includes the MMC/SDHCI set: many small/education machines (e.g.
 # the Dell Latitude 3190, an Intel Gemini Lake device) boot from soldered
 # eMMC, which appears as /dev/mmcblk0 -- but ONLY if the SDHCI host
@@ -373,6 +380,7 @@ fi
 load_mod() { [ -n "$MODPROBE" ] && $MODPROBE "$1" 2>/dev/null; }
 for m in \
     hv_vmbus hv_netvsc hv_storvsc \
+    vmxnet3 vmw_pvscsi mptbase mptscsih mptspi mptsas \
     virtio virtio_pci virtio_net virtio_blk virtio_scsi \
     e1000 e1000e igb igc ixgbe i40e tg3 r8169 atlantic \
     bnx2 bnx2x bnxt_en mlx4_en mlx5_core \

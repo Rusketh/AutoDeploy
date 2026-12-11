@@ -371,11 +371,12 @@ func (t *transfer) applyOptions(opts map[string]string) {
 // run executes the transfer.
 func (t *transfer) run(ctx context.Context) error {
 	// 1. If options were negotiated, send OACK and wait for ACK 0.
+	//    The OACK is retransmitted on timeout exactly like a DATA
+	//    block: a single lost OACK (or one that arrives before the
+	//    client's network stack is ready, as with iPXE's temporary
+	//    UEFI network device) must not abort the whole transfer.
 	if t.negotiatedOpts != nil {
-		if err := t.sendOACK(); err != nil {
-			return err
-		}
-		if err := t.awaitACK(ctx, 0); err != nil {
+		if err := t.sendOACKReliably(ctx); err != nil {
 			return err
 		}
 	}
@@ -424,6 +425,24 @@ func (t *transfer) sendDATA(ctx context.Context, block uint16, data []byte) erro
 		// Timeout — retransmit.
 	}
 	return errors.New("send data exhausted retries")
+}
+
+// sendOACKReliably sends the OACK and waits for ACK 0, retransmitting
+// on timeout up to maxRetries times.
+func (t *transfer) sendOACKReliably(ctx context.Context) error {
+	for attempt := 0; attempt < maxRetries; attempt++ {
+		if err := t.sendOACK(); err != nil {
+			return err
+		}
+		err := t.awaitACK(ctx, 0)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, errACKTimeout) {
+			return err
+		}
+	}
+	return errors.New("send oack exhausted retries")
 }
 
 func (t *transfer) sendOACK() error {
