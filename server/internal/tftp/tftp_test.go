@@ -340,3 +340,60 @@ func TestSynthMissFallsThroughToNotFound(t *testing.T) {
 		t.Fatalf("expected file-not-found, got %v", err)
 	}
 }
+
+// TestOACKRetransmitted checks that a lost OACK is resent: the client
+// drops the first OACK and must still complete the transfer when the
+// server retransmits it after the negotiated timeout.
+func TestOACKRetransmitted(t *testing.T) {
+	dir := t.TempDir()
+	body := []byte("#!ipxe\necho hello\n")
+	_ = os.WriteFile(filepath.Join(dir, "autoexec.ipxe"), body, 0o644)
+	addr, cancel := startTestServer(t, dir)
+	defer cancel()
+
+	serv, _ := net.ResolveUDPAddr("udp", addr)
+	c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	// RRQ with blksize + a 1s timeout so the retransmit comes quickly.
+	rrq := []byte{0, opRRQ}
+	for _, f := range []string{"autoexec.ipxe", "octet", "blksize", "1432", "timeout", "1"} {
+		rrq = append(rrq, []byte(f)...)
+		rrq = append(rrq, 0)
+	}
+	if _, err := c.WriteToUDP(rrq, serv); err != nil {
+		t.Fatal(err)
+	}
+
+	buf := make([]byte, 2048)
+	oacks := 0
+	for {
+		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		n, from, err := c.ReadFromUDP(buf)
+		if err != nil {
+			t.Fatalf("after %d OACK(s): %v", oacks, err)
+		}
+		switch binary.BigEndian.Uint16(buf[:2]) {
+		case opOACK:
+			oacks++
+			if oacks == 1 {
+				continue // simulate the first OACK being lost
+			}
+			_, _ = c.WriteToUDP([]byte{0, opACK, 0, 0}, from)
+		case opDATA:
+			if oacks < 2 {
+				t.Fatalf("got DATA before the OACK was acknowledged")
+			}
+			if got := buf[4:n]; !bytes.Equal(got, body) {
+				t.Fatalf("body = %q, want %q", got, body)
+			}
+			_, _ = c.WriteToUDP([]byte{0, opACK, buf[2], buf[3]}, from)
+			return
+		default:
+			t.Fatalf("unexpected opcode %d", binary.BigEndian.Uint16(buf[:2]))
+		}
+	}
+}
